@@ -41,11 +41,10 @@ jobs:
           import os
           import re
           import json
-          import shutil
           from pathlib import Path
           from datetime import datetime, timezone
 
-          from PIL import Image
+          from PIL import Image, ImageOps
           from pillow_heif import register_heif_opener
 
           register_heif_opener()
@@ -133,9 +132,9 @@ jobs:
 
               return fallback_date
 
-          # Collect and group uploaded images.
+          # Collect every uploaded image into ONE comic group.
 
-          groups = {}
+          group = []
 
           for source in sorted(incoming.iterdir()):
               if (
@@ -144,38 +143,50 @@ jobs:
               ):
                   continue
 
+              # Recognise optional panel numbers.
+              # Both IMG-1 and IMG_1 are supported.
+
               match = re.match(
-                  r"^(?P<base>.+)-(?P<number>\d+)$",
+                  r"^(?P<base>.+?)[-_](?P<number>\d+)$",
                   source.stem
               )
 
               if match:
                   base_name = match.group("base")
                   panel_number = int(match.group("number"))
-                  group_key = ("numbered", base_name.casefold())
               else:
                   base_name = source.stem
                   panel_number = None
-                  group_key = ("single", source.name.casefold())
 
-              groups.setdefault(group_key, []).append({
+              group.append({
                   "source": source,
                   "base": base_name,
                   "panel": panel_number
               })
 
-          print(f"Found {len(groups)} comic(s) to process")
+          if not group:
+              print("No supported images found. Nothing to process.")
+          else:
 
-          # Process each comic group.
+              # Sort numbered panels numerically.
+              # Missing numbers are perfectly acceptable.
+              # If numbering is inconsistent, sort by filename.
 
-          for group in groups.values():
-
-              group.sort(
-                  key=lambda item: (
-                      item["panel"] if item["panel"] is not None else 0,
+              if all(item["panel"] is not None for item in group):
+                  group.sort(key=lambda item: (
+                      item["panel"],
                       item["source"].name.lower()
+                  ))
+              else:
+                  group.sort(
+                      key=lambda item: item["source"].name.lower()
                   )
+
+              print(
+                  f"Found {len(group)} image(s) for one comic"
               )
+
+              # Process the single comic group.
 
               base_name = group[0]["base"]
               is_multi = len(group) > 1
@@ -185,17 +196,16 @@ jobs:
               )
 
               date_text = capture_date.strftime("%Y-%m-%d")
-              slug = slugify(base_name)
 
-              # Use commit message as title for a single comic.
-              # Otherwise derive the title from the filename.
+              # Use a meaningful commit message as the title.
+              # Never use the image filename as the post title.
 
-              if len(groups) == 1 and commit_title:
+              if commit_title:
                   title = commit_title
               else:
-                  title = re.sub(
-                      r"[-_]+", " ", base_name
-                  ).strip().title()
+                  title = "Untitled Comic"
+
+              slug = slugify(title)
 
               post_path = unique_path(
                   posts / f"{date_text}-{slug}.md"
@@ -210,10 +220,20 @@ jobs:
 
                   source = item["source"]
 
+                  # Preserve panel numbers where available.
+                  # Use the sequence index for unnumbered images.
+
+                  panel_number = item["panel"]
+
                   if is_multi:
-                      panel_number = item["panel"]
+                      image_number = (
+                          panel_number
+                          if panel_number is not None
+                          else index
+                      )
+
                       image_name = (
-                          f"{post_slug}-{panel_number:02d}.jpg"
+                          f"{post_slug}-{image_number:02d}.jpg"
                       )
                   else:
                       image_name = f"{post_slug}.jpg"
@@ -224,12 +244,10 @@ jobs:
 
                   with Image.open(source) as photo:
 
-                      # Correct image orientation
-                      from PIL import ImageOps
-
+                      # Correct image orientation.
                       photo = ImageOps.exif_transpose(photo)
 
-                      # Resize images wider than 1000px
+                      # Resize images wider than 1000px.
                       if photo.width > 1000:
                           new_height = round(
                               photo.height * 1000 / photo.width
@@ -240,20 +258,25 @@ jobs:
                               Image.Resampling.LANCZOS
                           )
 
-                      # Convert to RGB (JPEG doesn't support transparency)
+                      # Convert to RGB.
+                      # JPEG does not support transparency.
+
                       if photo.mode in ("RGBA", "LA"):
                           background = Image.new(
                               "RGB", photo.size, "white"
                           )
+
                           background.paste(
                               photo,
                               mask=photo.getchannel("A")
                           )
+
                           photo = background
                       else:
                           photo = photo.convert("RGB")
 
-                      # Save optimised JPEG
+                      # Save optimised JPEG.
+
                       photo.save(
                           image_path,
                           "JPEG",
@@ -270,7 +293,7 @@ jobs:
 
                   print(f"Saved {image_path}")
 
-              # Generate one post containing all panels.
+              # Generate ONE post containing ALL uploaded images.
 
               first_image = published_images[0]
 
@@ -305,7 +328,9 @@ jobs:
               )
 
               print(f"Created {post_path}")
-              print(f"Published {len(published_images)} panel(s)")
+              print(
+                  f"Published {len(published_images)} panel(s)"
+              )
 
           PY
 
@@ -329,5 +354,4 @@ jobs:
         uses: actions/upload-pages-artifact@v3
 
       - name: Deploy website
-        id: deployment
         uses: actions/deploy-pages@v4
