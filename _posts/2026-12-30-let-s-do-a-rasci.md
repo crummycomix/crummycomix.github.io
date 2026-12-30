@@ -1,6 +1,6 @@
 ---
 layout: post
-title: "Let\u2019s Do a RASCI \ud83d\ude4c"
+title: "Ha, Ha, Ha, Ha, Stayin Alive, Stayin Alive"
 date: 2026-12-30
 image: /images/2026-12-30-let-s-do-a-rasci.jpg
 images:
